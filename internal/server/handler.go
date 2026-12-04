@@ -88,21 +88,18 @@ func (s *Server) handler() http.HandlerFunc {
 
 		s.logger.Debug("received request", mlog.String("method", r.Method), mlog.String("url", originalURL.String()), mlog.String("target_url", targetURL.String()))
 
-		// Get credentials.
+		// Get credentials. The provider caches and refreshes them, so the key
+		// pair and session token must always be taken together from the same
+		// value; never mix them with anything stored elsewhere.
 		val, err := s.creds.Get()
 		if err != nil {
 			s.writeError(w, err)
 			return
 		}
 
-		if s.isUsingIAMRoleCredentials() {
-			s.cfg.S3Settings.AccessKeyID = val.AccessKeyID
-			s.cfg.S3Settings.SecretAccessKey = val.SecretAccessKey
-		}
-
 		// Need to sign the header, just before sending it
-		r = signer.SignV4(*r, s.cfg.S3Settings.AccessKeyID,
-			s.cfg.S3Settings.SecretAccessKey,
+		r = signer.SignV4(*r, val.AccessKeyID,
+			val.SecretAccessKey,
 			val.SessionToken,
 			s.cfg.S3Settings.Region)
 
@@ -131,10 +128,6 @@ func (s *Server) handler() http.HandlerFunc {
 
 func (s *Server) getHost(bucket, endPoint string) string {
 	return bucket + "." + endPoint
-}
-
-func (s *Server) isUsingIAMRoleCredentials() bool {
-	return s.cfg.S3Settings.AccessKeyID == "" && s.cfg.S3Settings.SecretAccessKey == ""
 }
 
 func (s *Server) writeError(w http.ResponseWriter, sourceErr error) {

@@ -34,8 +34,10 @@ type Server struct {
 	client       *http.Client
 	getHostFn    func(bucket, endPoint string) string
 	lookupAddrFn func(addr string) (names []string, err error)
-	creds        *credentials.Credentials
-	metrics      *metrics
+	// creds is the single source of signing credentials. It is chosen once in
+	// New and never replaced; callers must sign with the values it returns.
+	creds   *credentials.Credentials
+	metrics *metrics
 }
 
 // New creates a new Bifrost server
@@ -87,7 +89,7 @@ func New(cfg Config) *Server {
 			FileLocation:  cfg.LogSettings.FileLocation,
 		}),
 		cfg:     cfg,
-		creds:   credentials.NewStatic(cfg.S3Settings.AccessKeyID, cfg.S3Settings.SecretAccessKey, "", credentials.SignatureV4),
+		creds:   newCredentials(cfg.S3Settings),
 		metrics: newMetrics(),
 	}
 
@@ -104,8 +106,10 @@ func New(cfg Config) *Server {
 		serviceMux.Handle("/metrics", s.metrics.metricsHandler())
 	}
 
-	if s.isUsingIAMRoleCredentials() {
-		s.creds = credentials.NewIAM("")
+	if usesIAMRoleCredentials(cfg.S3Settings) {
+		s.logger.Info("no static S3 credentials configured, using IAM role credentials")
+	} else {
+		s.logger.Info("using static S3 credentials")
 	}
 
 	s.getHostFn = s.getHost
@@ -113,6 +117,26 @@ func New(cfg Config) *Server {
 	s.srv.Handler = s.withRecovery(s.handler())
 
 	return s
+}
+
+// usesIAMRoleCredentials reports whether no static key pair is configured, in
+// which case credentials are obtained from the environment (IRSA web identity,
+// EKS Pod Identity, ECS task role or EC2 instance metadata).
+func usesIAMRoleCredentials(settings AmazonS3Settings) bool {
+	return settings.AccessKeyID == "" && settings.SecretAccessKey == ""
+}
+
+// newCredentials returns the credentials provider for the given settings.
+// The decision is made once at startup from the configuration.
+func newCredentials(settings AmazonS3Settings) *credentials.Credentials {
+	if usesIAMRoleCredentials(settings) {
+		// credentials.IAM handles, in order: AWS_WEB_IDENTITY_TOKEN_FILE +
+		// AWS_ROLE_ARN (IRSA), ECS container credentials, EKS Pod Identity,
+		// and finally the EC2 instance metadata service. Credentials are
+		// cached and refreshed before they expire.
+		return credentials.NewIAM("")
+	}
+	return credentials.NewStatic(settings.AccessKeyID, settings.SecretAccessKey, "", credentials.SignatureV4)
 }
 
 // Start starts the server
